@@ -1,8 +1,13 @@
 name: Avaliação
 
-# Só manual: a Avaliação gasta a cota do provedor e não cabe em todo push
-# (docs/adr/0007). O CI de sempre não chama o modelo.
+# Nunca em push: a Avaliação gasta a cota do provedor (docs/adr/0007), e o
+# CI de sempre não chama o modelo. Roda à mão, ou uma vez por dia logo depois
+# que a cota gratuita do Google vira (meia-noite do Pacífico, 8h UTC no
+# inverno, 7h no verão): cada rodada retoma de onde a anterior parou, e com
+# tudo já rodado ela só reaproveita os resultados, sem chamar o modelo.
 on:
+  schedule:
+    - cron: "15 8 * * *"
   workflow_dispatch:
     inputs:
       modelo:
@@ -37,7 +42,8 @@ jobs:
     timeout-minutes: 90
 
     env:
-      MODELO: ${{ inputs.modelo }}
+      # A rodada agendada não tem inputs: vale o modelo padrão do .env.example.
+      MODELO: ${{ inputs.modelo || 'google:gemini-3.8-flash' }}
       # Só a chave do provedor escolhido precisa existir como secret.
       GOOGLE_GENERATIVE_AI_API_KEY: ${{ secrets.GOOGLE_GENERATIVE_AI_API_KEY }}
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
@@ -67,7 +73,7 @@ jobs:
 
       - name: Avaliação
         env:
-          CATEGORIA: ${{ inputs.categoria }}
+          CATEGORIA: ${{ inputs.categoria || 'todas' }}
         run: |
           if [ "$CATEGORIA" = "todas" ]; then
             pnpm avaliacao
