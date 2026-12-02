@@ -1,0 +1,40 @@
+name: Devcontainer
+
+# Monta o container do Codespaces e roda o postCreateCommand, para um
+# devcontainer quebrado aparecer aqui e não no Codespace de quem visita.
+on:
+  push:
+    paths:
+      - ".devcontainer/**"
+      - "package.json"
+      - "pnpm-lock.yaml"
+      - ".github/workflows/devcontainer.yml"
+  pull_request:
+    paths:
+      - ".devcontainer/**"
+      - "package.json"
+      - "pnpm-lock.yaml"
+      - ".github/workflows/devcontainer.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: devcontainer-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  montar:
+    name: Monta o devcontainer
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - uses: actions/checkout@v7
+
+      # O devcontainers/ci roda o postCreateCommand (corepack e pnpm install)
+      # antes do runCmd. O typecheck confere que as dependências instalaram.
+      - uses: devcontainers/ci@v0.3
+        with:
+          push: never
+          runCmd: pnpm typecheck
