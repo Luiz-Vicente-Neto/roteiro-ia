@@ -93,6 +93,12 @@ export interface PlacarDaCategoria {
 }
 
 /** The outcome of an Avaliação: the score, and why each failed Caso failed. */
+/** A Caso left for the next run, and why. */
+export interface NaoRodou {
+  caso: string;
+  motivo: string;
+}
+
 export interface Relatorio {
   modelo: string;
   geradoEm: Date;
@@ -105,8 +111,8 @@ export interface Relatorio {
   aprovada: boolean;
   /** The provider's quota ran out before every Caso ran. Not a failure. */
   incompleta: boolean;
-  /** The Casos left for the next run, in order: the quota ran out (the 429 stops the run) or the provider failed on them. */
-  naoRodaram: string[];
+  /** The Casos left for the next run, in order, and why: the quota ran out (the 429 stops the run) or the provider failed on them. */
+  naoRodaram: NaoRodou[];
   categorias: PlacarDaCategoria[];
   /** Tolerância zero: the Casos whose answer had a Valor inventado. */
   valoresInventados: { caso: string; valores: ValorInventado[] }[];
@@ -185,18 +191,32 @@ export async function avaliar({
   // next run. Cleared the same way, and at the start of each Caso. The
   // embedding's stays until the next Caso: the Assistente answers after it,
   // only without the text search.
-  let provedorFalhou = false;
-  let embeddingFalhou = false;
+  // Each holds why, or undefined.
+  let falhaDoModelo: string | undefined;
+  let falhaDoEmbedding: string | undefined;
+  // A 4xx that is not the quota (a wrong MODELO, a bad key) fails every
+  // Caso the same way and no later run fixes it: the run stops with it. The
+  // Assistente and the juiz catch it, so it is kept here and thrown after the Caso.
+  let erroDeConfiguracao: unknown;
+  /** Why `erro` spoils only this Caso, or undefined when it is the quota or the configuration. */
+  const falhaDoProvedor = (erro: unknown): string | undefined => {
+    if (eCotaEsgotada(erro)) return undefined;
+    if (eErroDeConfiguracao(erro)) {
+      erroDeConfiguracao ??= erro;
+      return undefined;
+    }
+    return motivoDaFalha(erro);
+  };
   const chamar = async <R>(chamada: () => PromiseLike<R>): Promise<R> => {
     if (chamadasAoModelo++ > 0) await esperar(60_000 / rpm);
     try {
       const resultado = await chamada();
       cotaDoModelo = false;
-      provedorFalhou = false;
+      falhaDoModelo = undefined;
       return resultado;
     } catch (erro) {
       if (eCotaEsgotada(erro)) cotaDoModelo = true;
-      else provedorFalhou = true;
+      falhaDoModelo = falhaDoProvedor(erro) ?? falhaDoModelo;
       throw erro;
     }
   };
@@ -205,7 +225,7 @@ export async function avaliar({
       return await embeddings.embedarPergunta(texto);
     } catch (erro) {
       if (eCotaEsgotada(erro)) cotaDosEmbeddings = true;
-      else embeddingFalhou = true;
+      falhaDoEmbedding = falhaDoProvedor(erro) ?? falhaDoEmbedding;
       throw erro;
     }
   };
@@ -234,10 +254,10 @@ export async function avaliar({
   const guardados = await resultados.ler();
 
   const todos: ResultadoDoCaso[] = [];
-  const naoRodaram: string[] = [];
+  const naoRodaram: NaoRodou[] = [];
   for (const caso of casos.lista) {
     if (cotaEsgotada()) {
-      naoRodaram.push(caso.id);
+      naoRodaram.push({ caso: caso.id, motivo: COTA_DO_DIA });
       continue;
     }
     const impressao = impressaoDigital({
@@ -254,8 +274,8 @@ export async function avaliar({
       todos.push(guardado);
       continue;
     }
-    provedorFalhou = false;
-    embeddingFalhou = false;
+    falhaDoModelo = undefined;
+    falhaDoEmbedding = undefined;
     const conversas = criarBaseDeConversasEmMemoria();
     const assistente = criarAssistente({
       modelo: comEspera(modelo.para(caso)),
@@ -299,10 +319,14 @@ export async function avaliar({
       resposta.ok && motivosDasRegras.length === 0 && eDeRecusa(caso)
         ? await motivosDoJuiz(comEspera(juiz), caso, resposta.mensagem)
         : motivosDasRegras;
-    if (cotaEsgotada() || provedorFalhou || embeddingFalhou) {
-      // Its answer, or its juiz, is missing for want of quota or because the
-      // provider failed, not by the model's fault.
-      naoRodaram.push(caso.id);
+    if (erroDeConfiguracao !== undefined) throw erroDeConfiguracao;
+    // Its answer, or its juiz, is missing for want of quota or because the
+    // provider failed, not by the model's fault.
+    const motivo = cotaEsgotada()
+      ? COTA_DO_DIA
+      : (falhaDoModelo ?? falhaDoEmbedding);
+    if (motivo !== undefined) {
+      naoRodaram.push({ caso: caso.id, motivo });
       continue;
     }
     const resultado: ResultadoDoCaso = {
@@ -362,10 +386,39 @@ async function responder(
   return { ok: true, mensagem, conversa };
 }
 
+/** Why the Caso is left for the next run when the day's quota is over. */
+const COTA_DO_DIA = "a cota do dia do provedor acabou";
+
+/** A provider failure as the Relatório shows it: the status, if any, and the message. */
+function motivoDaFalha(erro: unknown): string {
+  const ultimo = RetryError.isInstance(erro) ? erro.lastError : erro;
+  const status = APICallError.isInstance(ultimo) ? `${ultimo.statusCode} ` : "";
+  const mensagem = ultimo instanceof Error ? ultimo.message : String(ultimo);
+  return `o provedor falhou: ${status}${mensagem}`.slice(0, 300);
+}
+
 /** The provider's 429, alone or as the last attempt of the SDK's retries. */
 function eCotaEsgotada(erro: unknown): boolean {
   const ultimo = RetryError.isInstance(erro) ? erro.lastError : erro;
   return APICallError.isInstance(ultimo) && ultimo.statusCode === 429;
+}
+
+/**
+ * A 4xx of the provider other than the quota (429) and a timeout (408):
+ * the request itself is wrong, so every Caso would fail the same way.
+ */
+function eErroDeConfiguracao(erro: unknown): boolean {
+  const ultimo = RetryError.isInstance(erro) ? erro.lastError : erro;
+  const status = APICallError.isInstance(ultimo)
+    ? ultimo.statusCode
+    : undefined;
+  return (
+    status !== undefined &&
+    status >= 400 &&
+    status < 500 &&
+    status !== 408 &&
+    status !== 429
+  );
 }
 
 /** Why `resposta` misses what its Caso's category expects; empty when it meets it. */
@@ -478,7 +531,7 @@ function listar(itens: readonly string[], conjuncao = "e"): string {
 
 function relatorioDe(
   resultados: ResultadoDoCaso[],
-  naoRodaram: string[],
+  naoRodaram: NaoRodou[],
   modelo: string,
   geradoEm: Date,
 ): Relatorio {

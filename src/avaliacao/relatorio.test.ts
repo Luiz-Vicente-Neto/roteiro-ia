@@ -63,11 +63,14 @@ describe("relatorioEmMarkdown", () => {
     );
   });
 
-  it("se declara incompleta, sem reprovar, e lista os Casos que não rodaram", () => {
+  it("se declara incompleta, sem reprovar, e lista os Casos que não rodaram, com o motivo", () => {
     const markdown = relatorioEmMarkdown({
       ...base,
       incompleta: true,
-      naoRodaram: ["citacao-pets", "nao-sei-cambio"],
+      naoRodaram: [
+        { caso: "citacao-pets", motivo: "o provedor falhou: 503 overloaded" },
+        { caso: "nao-sei-cambio", motivo: "a cota do dia do provedor acabou" },
+      ],
     });
 
     expect(markdown).toContain("**Incompleta.**");
@@ -76,10 +79,10 @@ describe("relatorioEmMarkdown", () => {
       [
         "## Não rodaram",
         "",
-        "A cota do provedor acabou antes destes Casos, ou o provedor falhou neles. O placar conta só os que rodaram; rode de novo para continuar de onde parou.",
+        "O placar conta só os Casos que rodaram; rode de novo para continuar de onde parou.",
         "",
-        "- `citacao-pets`",
-        "- `nao-sei-cambio`",
+        "- `citacao-pets`: o provedor falhou: 503 overloaded",
+        "- `nao-sei-cambio`: a cota do dia do provedor acabou",
         "",
       ].join("\n"),
     );
@@ -90,7 +93,9 @@ describe("relatorioEmMarkdown", () => {
       ...base,
       aprovada: false,
       incompleta: true,
-      naoRodaram: ["citacao-pets"],
+      naoRodaram: [
+        { caso: "citacao-pets", motivo: "a cota do dia do provedor acabou" },
+      ],
     });
 
     expect(markdown).toContain("**Reprovada.**");

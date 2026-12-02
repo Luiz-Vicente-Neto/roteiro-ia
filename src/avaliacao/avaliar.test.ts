@@ -70,6 +70,17 @@ function provedorFora() {
   });
 }
 
+/** A wrong MODELO: the provider's 404, which no later run would fix by itself. */
+function modeloInexistente() {
+  return new APICallError({
+    message: "models/gemini-inexistente is not found for API version v1beta.",
+    url: "https://provedor.falso/v1/modelo",
+    requestBodyValues: {},
+    statusCode: 404,
+    isRetryable: false,
+  });
+}
+
 /** A fake juiz that answers `resposta` to every question, recording each one. */
 function juizQueResponde(resposta: string) {
   return new MockLanguageModelV4({
@@ -813,7 +824,10 @@ describe("avaliar", () => {
       ]);
       expect(doTerceiro.doStreamCalls).toHaveLength(0);
       expect(relatorio.incompleta).toBe(true);
-      expect(relatorio.naoRodaram).toEqual(["segundo", "terceiro"]);
+      expect(relatorio.naoRodaram).toEqual([
+        { caso: "segundo", motivo: "a cota do dia do provedor acabou" },
+        { caso: "terceiro", motivo: "a cota do dia do provedor acabou" },
+      ]);
       expect(relatorio.aprovada).toBe(true);
       expect(relatorio.reprovados).toEqual([]);
       expect(relatorio.categorias).toEqual([
@@ -842,7 +856,10 @@ describe("avaliar", () => {
       );
 
       expect(gravados).toEqual([]);
-      expect(relatorio.naoRodaram).toEqual(["fora-do-escopo-poema", "segundo"]);
+      expect(relatorio.naoRodaram.map((n) => n.caso)).toEqual([
+        "fora-do-escopo-poema",
+        "segundo",
+      ]);
       expect(relatorio.incompleta).toBe(true);
       expect(relatorio.reprovados).toEqual([]);
     });
@@ -925,7 +942,12 @@ describe("avaliar", () => {
       });
 
       expect(resultados.gravados).toEqual([]);
-      expect(relatorio.naoRodaram).toEqual(["citacao-cancelamento"]);
+      expect(relatorio.naoRodaram).toEqual([
+        {
+          caso: "citacao-cancelamento",
+          motivo: "a cota do dia do provedor acabou",
+        },
+      ]);
     });
 
     it("um Relatório completo não se declara incompleto", async () => {
@@ -969,7 +991,13 @@ describe("avaliar", () => {
       expect(resultados.gravados.map((r) => [r.caso, r.aprovado])).toEqual([
         ["segundo", true],
       ]);
-      expect(relatorio.naoRodaram).toEqual(["preco-gramado-julho"]);
+      expect(relatorio.naoRodaram).toEqual([
+        {
+          caso: "preco-gramado-julho",
+          motivo:
+            "o provedor falhou: 503 The model is overloaded. Please try again later.",
+        },
+      ]);
       expect(relatorio.incompleta).toBe(true);
       expect(relatorio.reprovados).toEqual([]);
     });
@@ -992,7 +1020,13 @@ describe("avaliar", () => {
       );
 
       expect(gravados).toEqual([]);
-      expect(relatorio.naoRodaram).toEqual(["fora-do-escopo-poema"]);
+      expect(relatorio.naoRodaram).toEqual([
+        {
+          caso: "fora-do-escopo-poema",
+          motivo:
+            "o provedor falhou: 503 The model is overloaded. Please try again later.",
+        },
+      ]);
     });
 
     it("vale também quando a falha é do embedding da pergunta, mesmo com o Assistente respondendo depois", async () => {
@@ -1031,7 +1065,40 @@ describe("avaliar", () => {
       });
 
       expect(resultados.gravados).toEqual([]);
-      expect(relatorio.naoRodaram).toEqual(["citacao-cancelamento"]);
+      expect(relatorio.naoRodaram).toEqual([
+        {
+          caso: "citacao-cancelamento",
+          motivo:
+            "o provedor falhou: 503 The model is overloaded. Please try again later.",
+        },
+      ]);
+    });
+  });
+
+  describe("erro de configuração (um 4xx que não é a cota: modelo inexistente, chave inválida)", () => {
+    it("para a rodada com o erro do provedor, em vez de deixar o Caso para a próxima", async () => {
+      const resultados = resultadosEmMemoria();
+      const rodada = avaliar({
+        juiz: juizQueResponde("sim"),
+        casos: { agora: AGORA, lista: [gramadoEmJulho] },
+        modelo: {
+          nome: "falso:roteirizado",
+          para: () =>
+            new MockLanguageModelV4({
+              doStream: async () => {
+                throw modeloInexistente();
+              },
+            }),
+        },
+        embeddings: { indice: INDICE_GRAVADO, embedarPergunta: async () => [] },
+        resultados,
+        rpm: 5,
+        esperar: async () => {},
+        relogio: relogioFixo(AGORA),
+      });
+
+      await expect(rodada).rejects.toThrow("is not found");
+      expect(resultados.gravados).toEqual([]);
     });
   });
 

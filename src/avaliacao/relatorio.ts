@@ -46,9 +46,11 @@ export function relatorioEmMarkdown(relatorio: Relatorio): string {
     linhas.push(
       "## Não rodaram",
       "",
-      "A cota do provedor acabou antes destes Casos, ou o provedor falhou neles. O placar conta só os que rodaram; rode de novo para continuar de onde parou.",
+      "O placar conta só os Casos que rodaram; rode de novo para continuar de onde parou.",
       "",
-      ...relatorio.naoRodaram.map((caso) => `- \`${caso}\``),
+      ...relatorio.naoRodaram.map(
+        ({ caso, motivo }) => `- \`${caso}\`: ${motivo}`,
+      ),
       "",
     );
   }
