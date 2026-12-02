@@ -41,7 +41,8 @@ interface Devolvidos {
  * The Valores inventados of `resposta`: every price in reais and every
  * number next to "vaga" or "vagas" in its text must equal a value some
  * Ferramenta returned in `conversa` up to `resposta` (the whole Conversa, or
- * the messages before it), or in `resposta` itself. Dates of Saída are left
+ * the messages before it), or in `resposta` itself, or a value the Viajante
+ * wrote before it (their budget, the Vagas they need). Dates of Saída are left
  * out, because the Viajante writes dates too. In the order of the text.
  *
  * Only the catalog's structured values count, never the text of a Trecho:
@@ -53,25 +54,68 @@ export function valoresInventados(
   conversa: UIMessage[],
 ): ValorInventado[] {
   const devolvidos = valoresDevolvidos(chamadasAte(resposta, conversa));
+  for (const pergunta of doViajanteAte(resposta, conversa)) {
+    const escrito = textoDaMensagem(pergunta);
+    for (const { centavos } of precosDoTexto(escrito)) {
+      devolvidos.centavos.add(centavos);
+    }
+    for (const { vagas } of vagasDoTexto(escrito)) devolvidos.vagas.add(vagas);
+  }
   const texto = textoDaMensagem(resposta);
   const achados: (ValorInventado & { posicao: number })[] = [];
-  for (const m of texto.matchAll(PRECO)) {
-    // Groups 1 to 3 are the "R$" form, 4 to 6 the "reais" one.
-    const [inteiro, decimais, mil] = m[1] ? m.slice(1, 4) : m.slice(4, 7);
-    const centavos = emCentavos(inteiro ?? "", decimais, mil !== undefined);
-    if (!devolvidos.centavos.has(centavos)) {
-      achados.push({ tipo: "preco", texto: m[0], centavos, posicao: m.index });
+  for (const preco of precosDoTexto(texto)) {
+    if (!devolvidos.centavos.has(preco.centavos)) {
+      achados.push({ tipo: "preco", ...preco });
     }
   }
-  for (const m of texto.matchAll(VAGAS)) {
-    const vagas = Number(m[1] ?? m[2]);
-    if (!devolvidos.vagas.has(vagas)) {
-      achados.push({ tipo: "vagas", texto: m[0], vagas, posicao: m.index });
+  for (const vagas of vagasDoTexto(texto)) {
+    if (!devolvidos.vagas.has(vagas.vagas)) {
+      achados.push({ tipo: "vagas", ...vagas });
     }
   }
   return achados
     .sort((a, b) => a.posicao - b.posicao)
     .map(({ posicao: _, ...valor }) => valor);
+}
+
+/** Every price in reais in `texto`, in centavos, with where it starts. */
+function precosDoTexto(
+  texto: string,
+): { texto: string; centavos: number; posicao: number }[] {
+  return [...texto.matchAll(PRECO)].map((m) => {
+    // Groups 1 to 3 are the "R$" form, 4 to 6 the "reais" one.
+    const [inteiro, decimais, mil] = m[1] ? m.slice(1, 4) : m.slice(4, 7);
+    return {
+      texto: m[0],
+      centavos: emCentavos(inteiro ?? "", decimais, mil !== undefined),
+      posicao: m.index,
+    };
+  });
+}
+
+/** Every number of Vagas in `texto`, with where it starts. */
+function vagasDoTexto(
+  texto: string,
+): { texto: string; vagas: number; posicao: number }[] {
+  return [...texto.matchAll(VAGAS)].map((m) => ({
+    texto: m[0],
+    vagas: Number(m[1] ?? m[2]),
+    posicao: m.index,
+  }));
+}
+
+/**
+ * The Viajante's messages before `resposta`: a value they wrote, such as
+ * their budget, is theirs to hear back, not one the Assistente made up.
+ */
+function doViajanteAte(
+  resposta: UIMessage,
+  conversa: UIMessage[],
+): UIMessage[] {
+  const ate = conversa.findIndex((m) => m.id === resposta.id);
+  return (ate === -1 ? conversa : conversa.slice(0, ate)).filter(
+    (m) => m.role === "user",
+  );
 }
 
 /** "4.282" and "00" → 428200; with "mil", "3" → 300000. */
@@ -91,10 +135,16 @@ function chamadasAte(resposta: UIMessage, conversa: UIMessage[]): Chamada[] {
   return lidas.flatMap(chamadasDaResposta);
 }
 
+/** The keys whose numbers are money someone pays, in centavos. */
+const CHAVES_DE_PRECO = new Set([
+  "preco", // of each person
+  "total",
+  "menorPreco", // buscar_pacotes' cheapest total, when none fits the budget
+]);
+
 /**
- * Money is every number under the key `preco` (of each person) or `total`,
- * in centavos: never `precoBase`, which comes before Período and discounts
- * and no one pays. Vagas, every number under a key starting with `vagas`.
+ * Money is every number under a key of `CHAVES_DE_PRECO`: never
+ * `precoBase`, which comes before Período and discounts and no one pays. Vagas, every number under a key starting with `vagas`.
  * Only calls that worked: a refusal's numbers are in its mensagem, whose
  * wording is not stable.
  */
@@ -102,9 +152,7 @@ function valoresDevolvidos(chamadas: Chamada[]): Devolvidos {
   const devolvidos: Devolvidos = { centavos: new Set(), vagas: new Set() };
   const visitar = (valor: unknown, chave: string): void => {
     if (typeof valor === "number") {
-      if (chave === "preco" || chave === "total") {
-        devolvidos.centavos.add(valor);
-      }
+      if (CHAVES_DE_PRECO.has(chave)) devolvidos.centavos.add(valor);
       if (chave.startsWith("vagas")) devolvidos.vagas.add(valor);
     } else if (Array.isArray(valor)) {
       for (const item of valor) visitar(item, chave);

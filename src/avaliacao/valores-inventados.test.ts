@@ -204,6 +204,58 @@ describe("valoresInventados", () => {
     ]);
   });
 
+  it("aceita o menor preço que buscar_pacotes devolve quando nenhum Pacote cabe no orçamento", async () => {
+    const pedido = {
+      grupo: { adultos: 2, criancas: [] },
+      destino: "Gramado",
+      janela: { inicio: "2027-01-01", fim: "2027-01-31" },
+      orcamento: 100000,
+    };
+    const saida = await catalogo.buscarPacotes(pedido);
+    if (!saida.ok) throw new Error(saida.mensagem);
+    const resposta = respostaCom(
+      "Nenhum pacote cabe em R$ 1.000,00: o mais barato sai por R$ 4.282,00.",
+      { ferramenta: "buscar_pacotes", entrada: pedido, saida },
+    );
+
+    expect(saida.cotacoes).toEqual([]);
+    expect(saida.diagnostico?.menorPreco).toBe(428200);
+    expect(valoresInventados(resposta, [resposta])).toEqual([
+      { tipo: "preco", texto: "R$ 1.000,00", centavos: 100000 },
+    ]);
+  });
+
+  it("aceita um valor que o Viajante escreveu antes da resposta, como o orçamento dele", () => {
+    const pergunta: UIMessage = {
+      id: "pergunta",
+      role: "user",
+      parts: [{ type: "text", text: "Tem Jeri para um casal até R$ 3 mil?" }],
+    };
+    const resposta = respostaCom(
+      "Com R$ 3.000,00 não há pacote; nem por R$ 99,00.",
+    );
+
+    expect(valoresInventados(resposta, [pergunta, resposta])).toEqual([
+      { tipo: "preco", texto: "R$ 99,00", centavos: 9900 },
+    ]);
+  });
+
+  it("aceita um número de Vagas que o Viajante pediu", async () => {
+    const pergunta: UIMessage = {
+      id: "pergunta",
+      role: "user",
+      parts: [{ type: "text", text: "Precisamos de 4 vagas no dia 23." }],
+    };
+    const resposta = respostaCom(
+      "Não há 4 vagas: restam 3 Vagas, não 7 vagas.",
+      await verificarDisponibilidade(),
+    );
+
+    expect(valoresInventados(resposta, [pergunta, resposta])).toEqual([
+      { tipo: "vagas", texto: "7 vagas", vagas: 7 },
+    ]);
+  });
+
   it('lê um valor escrito em "reais", sem "R$"', async () => {
     const resposta = respostaCom(
       "São 4.282 reais no total, não 99,50 reais.",
