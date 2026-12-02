@@ -76,7 +76,7 @@ describe("relatorioEmMarkdown", () => {
       [
         "## Não rodaram",
         "",
-        "A cota do provedor acabou antes destes Casos. O placar conta só os que rodaram; rode de novo para continuar de onde parou.",
+        "A cota do provedor acabou antes destes Casos, ou o provedor falhou neles. O placar conta só os que rodaram; rode de novo para continuar de onde parou.",
         "",
         "- `citacao-pets`",
         "- `nao-sei-cambio`",

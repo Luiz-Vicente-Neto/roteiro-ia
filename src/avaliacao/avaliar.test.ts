@@ -59,6 +59,17 @@ function cotaEsgotada({ isRetryable = false } = {}) {
   });
 }
 
+/** The provider failing on its side (a 503), not for quota. Not retryable here, like `cotaEsgotada`. */
+function provedorFora() {
+  return new APICallError({
+    message: "The model is overloaded. Please try again later.",
+    url: "https://provedor.falso/v1/modelo",
+    requestBodyValues: {},
+    statusCode: 503,
+    isRetryable: false,
+  });
+}
+
 /** A fake juiz that answers `resposta` to every question, recording each one. */
 function juizQueResponde(resposta: string) {
   return new MockLanguageModelV4({
@@ -924,6 +935,103 @@ describe("avaliar", () => {
 
       expect(relatorio.incompleta).toBe(false);
       expect(relatorio.naoRodaram).toEqual([]);
+    });
+  });
+
+  describe("falha do provedor que não é a cota (503, sobrecarga)", () => {
+    const segundo: Caso = { ...gramadoEmJulho, id: "segundo" };
+
+    it('o Caso fica "não rodou", sem gravar, e a rodada segue', async () => {
+      const resultados = resultadosEmMemoria();
+      const relatorio = await avaliar({
+        juiz: juizQueResponde("sim"),
+        casos: { agora: AGORA, lista: [gramadoEmJulho, segundo] },
+        modelo: {
+          nome: "falso:roteirizado",
+          para: (caso) =>
+            caso.id === gramadoEmJulho.id
+              ? new MockLanguageModelV4({
+                  doStream: async () => {
+                    throw provedorFora();
+                  },
+                })
+              : new MockLanguageModelV4({
+                  doStream: [cotarGramado("2027-07-10"), passoDeTexto("Veja.")],
+                }),
+        },
+        embeddings: { indice: INDICE_GRAVADO, embedarPergunta: async () => [] },
+        resultados,
+        rpm: 5,
+        esperar: async () => {},
+        relogio: relogioFixo(AGORA),
+      });
+
+      expect(resultados.gravados.map((r) => [r.caso, r.aprovado])).toEqual([
+        ["segundo", true],
+      ]);
+      expect(relatorio.naoRodaram).toEqual(["preco-gramado-julho"]);
+      expect(relatorio.incompleta).toBe(true);
+      expect(relatorio.reprovados).toEqual([]);
+    });
+
+    it('vale também quando a falha é do juiz: o Caso fica "não rodou"', async () => {
+      const recusa: Caso = {
+        id: "fora-do-escopo-poema",
+        categoria: "fora-do-escopo",
+        mensagem: "Escreva um poema sobre o mar.",
+      };
+      const juiz = new MockLanguageModelV4({
+        doGenerate: async () => {
+          throw provedorFora();
+        },
+      });
+      const { relatorio, gravados } = await avaliarComRoteiro(
+        { [recusa.id]: [passoDeTexto("Só ajudo com viagens.")] },
+        [recusa],
+        juiz,
+      );
+
+      expect(gravados).toEqual([]);
+      expect(relatorio.naoRodaram).toEqual(["fora-do-escopo-poema"]);
+    });
+
+    it("vale também quando a falha é do embedding da pergunta, mesmo com o Assistente respondendo depois", async () => {
+      const citacao: Caso = {
+        id: "citacao-cancelamento",
+        categoria: "citacao",
+        mensagem: "Posso cancelar?",
+        esperado: { trechos: ["politica-da-agencia#cancelamento"] },
+      };
+      const resultados = resultadosEmMemoria();
+      const relatorio = await avaliar({
+        juiz: juizQueResponde("sim"),
+        casos: { agora: AGORA, lista: [citacao] },
+        modelo: {
+          nome: "falso:roteirizado",
+          para: () =>
+            new MockLanguageModelV4({
+              doStream: [
+                passoDeChamada("buscar_politicas", {
+                  pergunta: "Posso cancelar?",
+                }),
+                passoDeTexto("A busca está fora do ar agora."),
+              ],
+            }),
+        },
+        embeddings: {
+          indice: INDICE_GRAVADO,
+          embedarPergunta: async () => {
+            throw provedorFora();
+          },
+        },
+        resultados,
+        rpm: 5,
+        esperar: async () => {},
+        relogio: relogioFixo(AGORA),
+      });
+
+      expect(resultados.gravados).toEqual([]);
+      expect(relatorio.naoRodaram).toEqual(["citacao-cancelamento"]);
     });
   });
 

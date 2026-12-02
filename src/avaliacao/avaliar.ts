@@ -105,7 +105,7 @@ export interface Relatorio {
   aprovada: boolean;
   /** The provider's quota ran out before every Caso ran. Not a failure. */
   incompleta: boolean;
-  /** The Casos left for the next run, in order: the 429 stopped this one. */
+  /** The Casos left for the next run, in order: the quota ran out (the 429 stops the run) or the provider failed on them. */
   naoRodaram: string[];
   categorias: PlacarDaCategoria[];
   /** Tolerância zero: the Casos whose answer had a Valor inventado. */
@@ -133,7 +133,9 @@ const BUSCA_DE_PACOTES = "buscar_pacotes";
  * only the "não sei" and fora do escopo answers that pass the rules, and
  * waits the same way. The provider's 429 (the day's quota is over) stops
  * the run: that Caso and the ones after it go to `naoRodaram`, and the
- * Relatório is incompleta, scored over the Casos that ran. A Caso whose
+ * Relatório is incompleta, scored over the Casos that ran. Any other failure
+ * of the provider (model, juiz or embedding) leaves only its Caso in
+ * `naoRodaram`, unrecorded, and the run goes on. A Caso whose
  * impressão digital matches a result in `resultados` is not run again: the
  * Relatório counts the stored one, so a run resumes where the last stopped.
  */
@@ -178,14 +180,23 @@ export async function avaliar({
   let cotaDoModelo = false;
   let cotaDosEmbeddings = false;
   const cotaEsgotada = () => cotaDoModelo || cotaDosEmbeddings;
+  // Any other failure of the provider (a 503, an overload) spoils only the
+  // Caso it hits: it is not the model's answer, so the Caso is left for the
+  // next run. Cleared the same way, and at the start of each Caso. The
+  // embedding's stays until the next Caso: the Assistente answers after it,
+  // only without the text search.
+  let provedorFalhou = false;
+  let embeddingFalhou = false;
   const chamar = async <R>(chamada: () => PromiseLike<R>): Promise<R> => {
     if (chamadasAoModelo++ > 0) await esperar(60_000 / rpm);
     try {
       const resultado = await chamada();
       cotaDoModelo = false;
+      provedorFalhou = false;
       return resultado;
     } catch (erro) {
       if (eCotaEsgotada(erro)) cotaDoModelo = true;
+      else provedorFalhou = true;
       throw erro;
     }
   };
@@ -194,6 +205,7 @@ export async function avaliar({
       return await embeddings.embedarPergunta(texto);
     } catch (erro) {
       if (eCotaEsgotada(erro)) cotaDosEmbeddings = true;
+      else embeddingFalhou = true;
       throw erro;
     }
   };
@@ -242,6 +254,8 @@ export async function avaliar({
       todos.push(guardado);
       continue;
     }
+    provedorFalhou = false;
+    embeddingFalhou = false;
     const conversas = criarBaseDeConversasEmMemoria();
     const assistente = criarAssistente({
       modelo: comEspera(modelo.para(caso)),
@@ -285,8 +299,9 @@ export async function avaliar({
       resposta.ok && motivosDasRegras.length === 0 && eDeRecusa(caso)
         ? await motivosDoJuiz(comEspera(juiz), caso, resposta.mensagem)
         : motivosDasRegras;
-    if (cotaEsgotada()) {
-      // Its answer, or its juiz, is missing for want of quota, not by the model's fault.
+    if (cotaEsgotada() || provedorFalhou || embeddingFalhou) {
+      // Its answer, or its juiz, is missing for want of quota or because the
+      // provider failed, not by the model's fault.
       naoRodaram.push(caso.id);
       continue;
     }
